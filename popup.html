@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moxvale</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="popup">
+    <header class="popup-header">
+      <button id="backButton" class="back-button" type="button" hidden>&larr;</button>
+      <h1 id="screenTitle">Moxvale</h1>
+    </header>
+
+    <section id="screen-menu" class="screen">
+      <ul class="feature-list">
+        <li>
+          <button type="button" class="feature-row" data-feature="search-tagger">
+            <span class="feature-text">
+              <span class="feature-name">Search Tagger</span>
+              <span class="feature-desc">Scryfall oracle tags on card search dropdowns</span>
+            </span>
+            <span class="feature-settings-icon" aria-hidden="true">&#9881;</span>
+          </button>
+        </li>
+        <li>
+          <button type="button" class="feature-row" data-feature="playtest">
+            <span class="feature-text">
+              <span class="feature-name">Playtest Helper</span>
+              <span class="feature-desc">Resize hand and battlefield cards</span>
+            </span>
+            <span class="feature-settings-icon" aria-hidden="true">&#9881;</span>
+          </button>
+        </li>
+      </ul>
+    </section>
+
+    <section id="screen-search-tagger" class="screen" hidden>
+      <label class="toggle-row">
+        <span>Open picked tag in a new tab</span>
+        <input type="checkbox" id="openInNewTabToggle" />
+      </label>
+
+      <div class="field">
+        <span class="label">Status:</span>
+        <span id="statusText">Loading…</span>
+      </div>
+      <div class="field">
+        <span class="label">Last updated:</span>
+        <span id="updatedAt">-</span>
+      </div>
+      <div class="field">
+        <span class="label">Downloaded at:</span>
+        <span id="downloadedAt">-</span>
+      </div>
+      <div class="field">
+        <span class="label">Source URL:</span>
+        <a id="downloadUri" href="#" target="_blank">-</a>
+      </div>
+      <div class="progress-box">
+        <div class="progress-meta">
+          <span id="progressPercent">0%</span>
+          <span id="progressBytes"></span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="progressBar" class="progress-bar"></div>
+        </div>
+      </div>
+      <button id="refreshButton" type="button">Refresh tag data</button>
+      <button id="debugButton" type="button">Open debug page</button>
+      <div id="message" class="message"></div>
+    </section>
+
+    <section id="screen-playtest" class="screen" hidden>
+      <p class="hint">Card size only applies on Moxfield's playtest page.</p>
+
+      <label class="slider-row">
+        <span class="slider-label">
+          <span>Hand card size</span>
+          <span id="handScaleValue" class="slider-value">100%</span>
+        </span>
+        <input type="range" id="handScaleSlider" min="50" max="200" step="5" value="100" />
+      </label>
+
+      <label class="slider-row">
+        <span class="slider-label">
+          <span>Battlefield card size</span>
+          <span id="battlefieldScaleValue" class="slider-value">100%</span>
+        </span>
+        <input type="range" id="battlefieldScaleSlider" min="50" max="200" step="5" value="100" />
+      </label>
+    </section>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

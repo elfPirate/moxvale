@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Moxvale Test - Run in Extension Context</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f5f5f5;
+      padding: 20px;
+      max-width: 1000px;
+      margin: 0 auto;
+    }
+    .container { background: white; border-radius: 8px; padding: 20px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+    h1 { color: #333; margin-top: 0; }
+    .info { background: #e8f4f8; border-left: 4px solid #0066cc; padding: 12px; margin: 15px 0; }
+    .controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 20px 0; }
+    button {
+      background: #0066cc;
+      color: white;
+      border: none;
+      padding: 10px 16px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    button:hover { background: #0052a3; }
+    button.success { background: #28a745; }
+    button.success:hover { background: #218838; }
+    button.warning { background: #ff9800; }
+    button.warning:hover { background: #e68900; }
+    button.danger { background: #dc3545; }
+    button.danger:hover { background: #c82333; }
+    .output { background: #1e1e1e; color: #d4d4d4; padding: 15px; border-radius: 4px; font-family: 'Courier New', monospace; font-size: 13px; max-height: 500px; overflow-y: auto; margin: 15px 0; line-height: 1.5; }
+    .output-line { margin: 2px 0; }
+    .output-info { color: #6a9955; }
+    .output-warn { color: #dcdcaa; }
+    .output-error { color: #f48771; }
+    .output-success { color: #4ec9b0; }
+    .card-test {
+      background: #f9f9f9;
+      border: 1px solid #ddd;
+      padding: 15px;
+      margin: 10px 0;
+      border-radius: 4px;
+    }
+    .card-name { font-weight: bold; font-size: 16px; }
+    .card-type { color: #666; font-size: 14px; margin-top: 5px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🔧 Moxvale Debug Console</h1>
+    
+    <div class="info">
+      <strong>To use this properly:</strong><br>
+      1. Load this page in Firefox<br>
+      2. The extension's content script will inject and enable button functionality<br>
+      3. Open Firefox Developer Tools (F12) to see console logs
+    </div>
+
+    <div class="controls">
+      <button class="success" onclick="runLocalTest()">Test Local JSONL</button>
+      <button class="success" onclick="inspectDB()">Inspect Database</button>
+      <button class="success" onclick="testCardLookup()">Test Card Lookup</button>
+      <button class="warning" onclick="getStatus()">Get Status</button>
+      <button class="danger" onclick="clearDB()">Clear Database</button>
+      <button onclick="clearOutput()">Clear Output</button>
+    </div>
+
+    <div style="background: #f0f0f0; padding: 15px; border-radius: 4px; margin: 15px 0;">
+      <h3 style="margin-top: 0;">Test Card</h3>
+      <div class="card-test decklist-card">
+        <div class="card-name">Braids, Arisen Nightmare</div>
+        <div class="card-type">Legendary Creature — Nightmare Horror</div>
+        <div style="margin-top: 10px; font-size: 13px; color: #999;">
+          Oracle ID: e0445c80-fa53-4c3e-881e-940e9fce7f57
+        </div>
+        <div id="testTags" style="margin-top: 10px; padding: 10px; background: white; border-radius: 3px; min-height: 30px; border: 1px solid #ddd;"></div>
+      </div>
+    </div>
+
+    <div>
+      <h3>Output</h3>
+      <div id="output" class="output"></div>
+    </div>
+  </div>
+
+  <script>
+    const output = document.getElementById('output');
+    const extensionRuntime = typeof browser !== 'undefined' ? browser : (typeof chrome !== 'undefined' ? chrome : null);
+
+    function addOutput(text, type = 'info') {
+      const line = document.createElement('div');
+      line.className = `output-line output-${type}`;
+      const timestamp = new Date().toLocaleTimeString();
+      line.textContent = `[${timestamp}] ${text}`;
+      output.appendChild(line);
+      output.scrollTop = output.scrollHeight;
+      console.log(`[${type.toUpperCase()}]`, text);
+    }
+
+    function clearOutput() {
+      output.innerHTML = '';
+    }
+
+    async function sendMessage(msg) {
+      if (!extensionRuntime?.runtime?.sendMessage) {
+        addOutput('ERROR: Extension runtime not available', 'error');
+        return null;
+      }
+
+      return new Promise((resolve) => {
+        extensionRuntime.runtime.sendMessage(msg, (response) => {
+          if (extensionRuntime.runtime.lastError) {
+            addOutput(`Runtime error: ${extensionRuntime.runtime.lastError.message}`, 'error');
+            resolve(null);
+          } else {
+            resolve(response);
+          }
+        });
+      });
+    }
+
+    async function runLocalTest() {
+      addOutput('Starting local JSONL test...', 'info');
+      const result = await sendMessage({ type: 'testLocalJSONL' });
+      if (result) {
+        addOutput(`Test result: ${JSON.stringify(result)}`, 'success');
+      }
+    }
+
+    async function inspectDB() {
+      addOutput('Inspecting database...', 'info');
+      const result = await sendMessage({ type: 'debugInspectDatabase' });
+      if (result?.error) {
+        addOutput(`Database error: ${result.error}`, 'error');
+      } else {
+        addOutput(`Database has ${result?.total_records || 0} records`, 'success');
+        if (result?.sample?.length) {
+          result.sample.forEach(r => {
+            addOutput(`  ${r.oracle_id}: ${r.tag_count} tags`, 'info');
+          });
+        }
+      }
+    }
+
+    async function testCardLookup() {
+      const oracleId = 'e0445c80-fa53-4c3e-881e-940e9fce7f57';
+      addOutput(`Testing lookup: ${oracleId}`, 'info');
+      
+      const result = await sendMessage({
+        type: 'getOracleTags',
+        oracle_id: oracleId
+      });
+
+      if (!result) {
+        addOutput('No response from background', 'error');
+        return;
+      }
+
+      addOutput(`Response: refreshing=${result.refreshing}, source=${result.source}`, 'info');
+      
+      if (result.tags?.length) {
+        addOutput(`Found ${result.tags.length} tags:`, 'success');
+        result.tags.forEach(tag => addOutput(`  - ${tag}`, 'success'));
+        
+        // Display in UI
+        const container = document.getElementById('testTags');
+        container.innerHTML = result.tags.map(tag => `<div style="padding: 4px 8px; background: #e8f5e9; margin: 4px 0; border-radius: 3px;">${tag}</div>`).join('');
+      } else {
+        addOutput('No tags found', 'warn');
+        document.getElementById('testTags').textContent = 'No tags found';
+      }
+    }
+
+    async function getStatus() {
+      addOutput('Getting cache status...', 'info');
+      const result = await sendMessage({ type: 'getTagCacheInfo' });
+      if (result?.error) {
+        addOutput(`Error: ${result.error}`, 'error');
+      } else {
+        addOutput(`Status: ${result?.status}`, 'info');
+        addOutput(`Updated at: ${result?.updated_at || 'never'}`, 'info');
+        if (result?.refresh_progress) {
+          addOutput(`Progress: ${result.refresh_progress.percent}%`, 'info');
+        }
+      }
+    }
+
+    async function clearDB() {
+      if (!confirm('Really clear the entire database?')) return;
+      
+      addOutput('Clearing database...', 'warn');
+      try {
+        const db = await new Promise((resolve, reject) => {
+          const req = indexedDB.open('scryfallTaggerDB');
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+
+        for (const storeName of db.objectStoreNames) {
+          const tx = db.transaction(storeName, 'readwrite');
+          await new Promise((resolve) => {
+            tx.objectStore(storeName).clear().onsuccess = resolve;
+          });
+        }
+
+        addOutput('Database cleared', 'success');
+      } catch (e) {
+        addOutput(`Clear failed: ${e.message}`, 'error');
+      }
+    }
+
+    window.addEventListener('load', () => {
+      addOutput('Debug console loaded', 'success');
+      addOutput(`Extension runtime: ${extensionRuntime ? 'available' : 'MISSING'}`, extensionRuntime ? 'success' : 'error');
+    });
+
+    // Listen for tag events
+    window.addEventListener('scryfall-tags-debug', e => {
+      addOutput(`Debug: ${e.detail?.message}`, 'info', e.detail?.data);
+    });
+
+    window.addEventListener('scryfall-tags-loaded', e => {
+      addOutput(`Loaded: ${e.detail?.source}`, 'success', e.detail);
+    });
+
+    window.addEventListener('scryfall-tags-error', e => {
+      addOutput(`Error: ${e.detail?.error}`, 'error');
+    });
+  </script>
+</body>
+</html>

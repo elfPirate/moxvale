@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moxvale Test</title>
+  <link rel="stylesheet" href="styles.css" />
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      background: #f5f5f5;
+      padding: 24px;
+    }
+
+    .card {
+      width: 360px;
+      border: 1px solid #ccc;
+      border-radius: 12px;
+      background: #fff;
+      padding: 16px;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+    }
+
+    .card-name {
+      font-size: 1.1rem;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+
+    .card-details {
+      font-size: 0.95rem;
+      color: #444;
+      margin-bottom: 14px;
+    }
+
+    .price-info {
+      font-size: 0.95rem;
+      color: #222;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Moxvale Test</h1>
+  <p>This test page simulates a card entry and should show the injected "Scryfall tags" button.</p>
+
+  <div class="card">
+    <div class="card-name">Lightning Bolt</div>
+    <div class="card-details">Instant &mdash; deals 3 damage to any target</div>
+    <div class="price-info">
+      <span>Price: $2.50</span>
+      <span>USD</span>
+    </div>
+  </div>
+
+  <div id="testStatus" style="margin-top:20px; padding:12px; background:#fff; border-radius:12px; border:1px solid #ccc; max-width:360px;">
+    <h2 style="font-size:1rem; margin-top:0;">Scrape status</h2>
+    <div><strong>Status:</strong> <span id="statusLabel">waiting</span></div>
+    <div><strong>Progress:</strong> <span id="progressLabel">0%</span></div>
+    <div><strong>Bytes:</strong> <span id="bytesLabel">0</span></div>
+    <div><strong>Tags:</strong></div>
+    <ul id="tagList" style="margin:8px 0 0 16px; padding:0; list-style:none;"></ul>
+    <div id="pageMessage" style="margin-top:8px; color:#555;"></div>
+    <div style="margin-top:12px; font-size:0.9rem; font-weight:700;">Debug log</div>
+    <pre id="debugLog" style="height:180px; overflow:auto; white-space:pre-wrap; background:#f2f2f2; padding:8px; border-radius:8px; border:1px solid #ddd; margin-top:8px;"></pre>
+  </div>
+
+  <script src="content_script.js"></script>
+  <script>
+    const statusLabel = document.getElementById('statusLabel');
+    const progressLabel = document.getElementById('progressLabel');
+    const bytesLabel = document.getElementById('bytesLabel');
+    const tagList = document.getElementById('tagList');
+    const pageMessage = document.getElementById('pageMessage');
+
+    function showTags(tags) {
+      tagList.innerHTML = '';
+      if (!tags || !tags.length) {
+        const li = document.createElement('li');
+        li.textContent = 'No tags available yet';
+        tagList.appendChild(li);
+        return;
+      }
+      tags.forEach(tag => {
+        const li = document.createElement('li');
+        li.textContent = typeof tag === 'string' ? tag : (tag.label || tag.query || tag);
+        li.style.marginBottom = '4px';
+        tagList.appendChild(li);
+      });
+    }
+
+    window.addEventListener('scryfall-tags-progress', event => {
+      const detail = event.detail || {};
+      statusLabel.textContent = 'scraping';
+      progressLabel.textContent = `${detail.progress.percent || 0}%`;
+      bytesLabel.textContent = `${detail.progress.bytes_processed || 0}${detail.progress.total_bytes ? ' / ' + detail.progress.total_bytes : ''}`;
+      pageMessage.textContent = 'Scraping oracle tag data from background cache...';
+      showTags([]);
+    });
+
+    window.addEventListener('scryfall-tags-loaded', event => {
+      const detail = event.detail || {};
+      statusLabel.textContent = detail.status || 'loaded';
+      progressLabel.textContent = '100%';
+      bytesLabel.textContent = 'complete';
+      pageMessage.textContent = detail.source === 'tagger' ? 'Loaded tagger tags.' : 'Loaded fallback tags.';
+      showTags(detail.tags || []);
+    });
+
+    const debugLogEl = document.getElementById('debugLog');
+    function appendDebug(message, data) {
+      const line = `${new Date().toLocaleTimeString()} - ${message}${data ? ' ' + JSON.stringify(data) : ''}`;
+      debugLogEl.textContent = `${line}\n${debugLogEl.textContent}`;
+    }
+
+    window.addEventListener('scryfall-tags-progress', event => {
+      const detail = event.detail || {};
+      statusLabel.textContent = 'scraping';
+      progressLabel.textContent = `${detail.progress.percent || 0}%`;
+      bytesLabel.textContent = `${detail.progress.bytes_processed || 0}${detail.progress.total_bytes ? ' / ' + detail.progress.total_bytes : ''}`;
+      pageMessage.textContent = 'Scraping oracle tag data from background cache...';
+      showTags([]);
+      appendDebug('progress', detail.progress);
+    });
+
+    window.addEventListener('scryfall-tags-loaded', event => {
+      const detail = event.detail || {};
+      statusLabel.textContent = detail.status || 'loaded';
+      progressLabel.textContent = '100%';
+      bytesLabel.textContent = 'complete';
+      pageMessage.textContent = detail.source === 'tagger' ? 'Loaded tagger tags.' : 'Loaded fallback tags.';
+      showTags(detail.tags || []);
+      appendDebug('loaded', detail);
+    });
+
+    window.addEventListener('scryfall-tags-error', event => {
+      const detail = event.detail || {};
+      statusLabel.textContent = 'error';
+      pageMessage.textContent = detail.error || 'Failed to load tags.';
+      showTags([]);
+      appendDebug('error', detail);
+    });
+
+    window.addEventListener('scryfall-tags-debug', event => {
+      const detail = event.detail || {};
+      appendDebug(detail.message || 'debug', detail.data || {});
+    });
+
+    document.addEventListener('click', event => {
+      const target = event.target;
+      if (target && target.matches && target.matches('select.scryfall-tag-select')) {
+        const tags = [];
+        Array.from(target.options).forEach(option => {
+          if (!option.disabled && option.value) {
+            tags.push(option.textContent || option.value);
+          }
+        });
+        appendDebug('dropdown clicked', {
+          selected: target.value,
+          tags,
+          modifiers: { ctrl: event.ctrlKey, meta: event.metaKey, shift: event.shiftKey }
+        });
+      }
+    });
+
+    showTags([]);
+  </script>
+</body>
+</html>

@@ -1,0 +1,46 @@
+{
+  "manifest_version": 3,
+  "name": "Moxvale",
+  "description": "A toolkit for Moxfield: Scryfall oracle tags on card search, and playtest hand/battlefield card sizing.",
+  "version": "0.1.0",
+  "permissions": [
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://api.scryfall.com/*",
+    "https://scryfall.com/*",
+    "https://scryfall-data.s3.amazonaws.com/*",
+    "*://*.moxfield.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Moxvale"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["test-diagnostic.html", "debug.html"],
+      "matches": ["*://*.moxfield.com/*"]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.moxfield.com/*"
+      ],
+      "js": ["content_script.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "moxvale@local-addon",
+      "strict_min_version": "121.0"
+    }
+  }
+}

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Scryfall Tagger Diagnostic</title>
+  <style>
+    body {
+      font-family: monospace;
+      margin: 20px;
+      background: #f0f0f0;
+    }
+    .container {
+      background: white;
+      padding: 20px;
+      border-radius: 5px;
+      max-width: 1000px;
+    }
+    h1 { color: #333; }
+    button {
+      background: #007bff;
+      color: white;
+      border: none;
+      padding: 10px 20px;
+      margin: 5px;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    button:hover { background: #0056b3; }
+    .log-panel {
+      background: #222;
+      color: #0f0;
+      padding: 15px;
+      margin-top: 20px;
+      border-radius: 3px;
+      max-height: 600px;
+      overflow-y: auto;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .log-entry {
+      margin: 5px 0;
+    }
+    .log-info { color: #0f0; }
+    .log-warn { color: #ff0; }
+    .log-error { color: #f00; }
+    .status {
+      background: #e8f4f8;
+      padding: 15px;
+      border-left: 4px solid #007bff;
+      margin: 10px 0;
+    }
+    code {
+      background: #f4f4f4;
+      padding: 2px 5px;
+      border-radius: 2px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🔍 Scryfall Tagger Diagnostic</h1>
+    
+    <div class="status">
+      <strong>This page helps debug why tags aren't showing up.</strong><br>
+      Click buttons to inspect the background worker and database.
+    </div>
+
+    <div id="runtimeNotice" class="status" style="background:#fff4e5; border-left-color:#f59e0b; display:none;">
+      <strong>Notice:</strong> This page was opened directly from the filesystem. Extension APIs do not work in file:// pages.
+      Open the extension popup and use the internal debug page, or inspect the extension from <code>about:debugging</code>.
+    </div>
+      <strong>Notice:</strong> If this page is opened directly from file://, extension APIs will not work. Open the extension popup and click the internal debug page, or inspect the extension from <code>about:debugging</code>.
+    </div>
+
+    <div>
+      <button id="inspectDbBtn" onclick="inspectDatabase()">Inspect Database</button>
+      <button id="getCacheBtn" onclick="getCacheInfo()">Get Cache Info</button>
+      <button id="checkRuntimeBtn" onclick="checkExtensionRuntime()">Check Runtime</button>
+      <button id="testCardBtn" onclick="testCardLookup()">Test Card Lookup</button>
+      <button id="refreshBtn" onclick="forceRefresh()">Force Refresh Tags</button>
+      <button id="clearLogButton" onclick="clearLogs()">Clear Logs</button>
+    </div>
+
+    <div class="log-panel">
+      <div id="logs"></div>
+    </div>
+  </div>
+
+  <script>
+    const EXTENSION_RUNTIME = window.browser || window.chrome;
+
+    function log(message, type = 'info', data = null) {
+      const logsDiv = document.getElementById('logs');
+      const entry = document.createElement('div');
+      entry.className = `log-entry log-${type}`;
+      
+      let text = `[${new Date().toLocaleTimeString()}] ${message}`;
+      if (data) {
+        text += ` ${JSON.stringify(data, null, 2)}`;
+      }
+      entry.textContent = text;
+      logsDiv.appendChild(entry);
+      logsDiv.parentElement.scrollTop = logsDiv.parentElement.scrollHeight;
+    }
+
+    function clearLogs() {
+      document.getElementById('logs').innerHTML = '';
+    }
+
+    function setRuntimeMissing() {
+      const notice = document.getElementById('runtimeNotice');
+      notice.style.display = 'block';
+      document.querySelectorAll('button').forEach(button => {
+        if (button.id !== 'clearLogButton') {
+          button.disabled = true;
+        }
+      });
+    }
+
+    async function sendToBackground(message) {
+      if (!EXTENSION_RUNTIME?.runtime?.sendMessage) {
+        log('ERROR: No extension runtime found', 'error');
+        setRuntimeMissing();
+        return null;
+      }
+
+      return new Promise((resolve) => {
+        EXTENSION_RUNTIME.runtime.sendMessage(message, (response) => {
+          if (EXTENSION_RUNTIME.runtime.lastError) {
+            log(`Runtime error: ${EXTENSION_RUNTIME.runtime.lastError.message}`, 'error');
+            resolve(null);
+            return;
+          }
+          resolve(response);
+        });
+      });
+    }
+
+    async function inspectDatabase() {
+      log('Requesting database inspection...', 'info');
+      const result = await sendToBackground({ type: 'debugInspectDatabase' });
+      
+      if (result?.error) {
+        log(`Database error: ${result.error}`, 'error');
+        return;
+      }
+
+      log(`Database contains ${result?.total_records || 0} records`, 'info');
+      if (result?.sample?.length) {
+        log(`Sample records:`, 'info');
+        result.sample.forEach(record => {
+          log(`  ${record.oracle_id}: ${record.tag_count} tags`, 'info', record.tags);
+        });
+      }
+    }
+
+    async function getCacheInfo() {
+      log('Requesting cache info...', 'info');
+      const result = await sendToBackground({ type: 'getTagCacheInfo' });
+      
+      if (result?.error) {
+        log(`Cache error: ${result.error}`, 'error');
+        return;
+      }
+
+      log(`Cache status: ${result?.status || 'unknown'}`, 'info', result);
+    }
+
+    function checkExtensionRuntime() {
+      const runtimePresent = !!EXTENSION_RUNTIME?.runtime?.sendMessage;
+      log(`Extension runtime: ${runtimePresent ? 'present' : 'missing'}`, 'info');
+      log(`Has sendMessage: ${runtimePresent}`, 'info');
+      log(`Runtime type: ${typeof EXTENSION_RUNTIME}`, 'info');
+      if (!runtimePresent) {
+        setRuntimeMissing();
+        log('This page was opened directly. Open the extension popup and use the internal debug page or use about:debugging to inspect the extension context.', 'warn');
+      }
+    }
+
+    async function testCardLookup() {
+      // Test with the known card: Braids, Arisen Nightmare
+      const oracleId = 'e0445c80-fa53-4c3e-881e-940e9fce7f57';
+      log(`Testing card lookup for oracle_id: ${oracleId}`, 'info');
+
+      const result = await sendToBackground({
+        type: 'getOracleTags',
+        oracle_id: oracleId
+      });
+
+      if (!result) {
+        log('No response from background', 'error');
+        return;
+      }
+
+      log(`Response received:`, 'info', result);
+      if (result.tags?.length) {
+        log(`Found ${result.tags.length} tags`, 'info');
+        result.tags.forEach(tag => {
+          log(`  - ${tag}`, 'info');
+        });
+      } else {
+        log('No tags found for this oracle_id', 'warn');
+      }
+    }
+
+    async function forceRefresh() {
+      log('Requesting forced refresh...', 'info');
+      const result = await sendToBackground({ type: 'startRefreshOracleTags' });
+      
+      if (result?.error) {
+        log(`Refresh error: ${result.error}`, 'error');
+        return;
+      }
+
+      log(`Refresh ${result?.started ? 'started' : 'not started'}`, result?.started ? 'info' : 'warn', result);
+      
+      // Poll for completion
+      if (result?.started) {
+        let attempts = 0;
+        const interval = setInterval(async () => {
+          attempts += 1;
+          const cacheInfo = await sendToBackground({ type: 'getTagCacheInfo' });
+          log(`Polling... Status: ${cacheInfo?.status} (${cacheInfo?.refresh_progress?.percent}%)`, 'info');
+          
+          if (cacheInfo?.status === 'idle' || attempts > 60) {
+            clearInterval(interval);
+            if (cacheInfo?.status === 'idle') {
+              log('Refresh complete!', 'info', cacheInfo);
+            } else {
+              log('Refresh timeout or error', 'error');
+            }
+          }
+        }, 1000);
+      }
+    }
+
+    // Auto-log when page loads
+    window.addEventListener('load', () => {
+      log('Diagnostic page loaded', 'info');
+      checkExtensionRuntime();
+      if (!EXTENSION_RUNTIME?.runtime?.sendMessage) {
+        document.getElementById('runtimeNotice').style.display = 'block';
+      }
+    });
+
+    // Capture console logs from background
+    if (EXTENSION_RUNTIME?.runtime) {
+      log('Extension runtime available for debugging', 'info');
+    }
+  </script>
+</body>
+</html>

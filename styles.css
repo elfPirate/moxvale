@@ -1,0 +1,79 @@
+.scryfall-tag-wrapper {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
+  position: relative;
+  flex-shrink: 0;
+}
+
+.scryfall-tag-button {
+  min-width: 92px;
+}
+
+.scryfall-tag-button-error {
+  border-color: #c33;
+  background: #700;
+}
+
+.scryfall-tag-select {
+  -webkit-appearance: menulist;
+  appearance: menulist;
+  background: #222;
+  color: #fff;
+  border: 1px solid #888;
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  width: 70px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-sizing: border-box;
+  z-index: 10000;
+}
+
+.scryfall-tag-select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.scryfall-tag-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 9999;
+  min-width: 220px;
+  max-width: 320px;
+  width: max-content;
+  background: #fff;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+  padding: 6px 0;
+  overflow: hidden;
+}
+
+.scryfall-tag-item,
+.scryfall-tag-empty {
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-size: 0.85rem;
+  color: #222;
+}
+
+.scryfall-tag-item {
+  cursor: pointer;
+}
+
+.scryfall-tag-item:hover {
+  background: #f3f3f3;
+}
+
+.scryfall-tag-empty {
+  color: #666;
+}
