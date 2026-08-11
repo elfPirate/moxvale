@@ -151,14 +151,6 @@ function showScreen(id) {
 document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('refreshButton').addEventListener('click', startRefresh);
 
-  const debugButton = document.getElementById('debugButton');
-  if (debugButton) {
-    debugButton.addEventListener('click', () => {
-      const url = runtime.runtime.getURL('debug.html');
-      window.open(url, '_blank');
-    });
-  }
-
   document.getElementById('backButton').addEventListener('click', () => showScreen('menu'));
 
   document.querySelectorAll('[data-feature]').forEach(el => {

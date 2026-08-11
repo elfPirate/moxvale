@@ -23,7 +23,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["test-diagnostic.html", "debug.html"],
+      "resources": ["test-diagnostic.html"],
       "matches": ["*://*.moxfield.com/*"]
     }
   ],
