@@ -5,6 +5,7 @@ A Manifest V3 browser extension for Moxfield that adds Scryfall Tagger oracle ta
 ## Features
 
 - Adds community oracle tags to Moxfield card search results
+- Auto-tags untagged deck cards by learning from your deck's existing custom tags (experimental, popup button)
 - Supports Chrome and Firefox
 - Provides manual refresh and cache status in the popup
 - Includes local test and debug pages

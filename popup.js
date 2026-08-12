@@ -45,6 +45,28 @@ function sendMessage(message) {
   });
 }
 
+// Deck auto-tagging runs in the content script on the actual Moxfield tab
+// (it needs the live page DOM), so it's addressed by tab id instead of the
+// background script sendMessage() above talks to.
+function sendMessageToActiveTab(message) {
+  return new Promise((resolve, reject) => {
+    runtime.tabs.query({ active: true, currentWindow: true }, tabs => {
+      const tab = tabs && tabs[0];
+      if (!tab) {
+        reject(new Error('No active tab found.'));
+        return;
+      }
+      runtime.tabs.sendMessage(tab.id, message, response => {
+        if (runtime.runtime.lastError) {
+          reject(new Error(runtime.runtime.lastError.message));
+        } else {
+          resolve(response);
+        }
+      });
+    });
+  });
+}
+
 function formatDate(value) {
   if (!value) return '-';
   try {
@@ -130,7 +152,8 @@ async function startRefresh() {
 const SCREEN_TITLES = {
   menu: 'Moxvale',
   'search-tagger': 'Search Tagger',
-  playtest: 'Playtest Helper'
+  playtest: 'Playtest Helper',
+  'deck-tags': 'Deck Tags'
 };
 
 function showScreen(id) {
@@ -187,6 +210,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     settings.playtest.battlefieldScale = Number(battlefieldScaleSlider.value);
     battlefieldScaleValue.textContent = `${settings.playtest.battlefieldScale}%`;
     saveSettings(settings);
+  });
+
+  const autoTagButton = document.getElementById('autoTagButton');
+  const autoTagMessage = document.getElementById('autoTagMessage');
+  autoTagButton.addEventListener('click', async () => {
+    autoTagButton.disabled = true;
+    autoTagMessage.textContent = 'Scanning deck...';
+    try {
+      const result = await sendMessageToActiveTab({ type: 'autoTagDeck' });
+      if (!result || !result.ok) {
+        autoTagMessage.textContent = result?.error || 'Auto-tag failed. Check the page console for details.';
+      } else if (!result.total) {
+        autoTagMessage.textContent = result.message || 'No untagged cards found.';
+      } else {
+        autoTagMessage.textContent = `Tagged ${result.taggedCount} of ${result.total} untagged cards (${result.skippedCount} skipped).`;
+      }
+    } catch (error) {
+      autoTagMessage.textContent = `Error: ${error.message}. Make sure you're on a Moxfield deck page.`;
+    } finally {
+      autoTagButton.disabled = false;
+    }
   });
 
   showScreen('menu');

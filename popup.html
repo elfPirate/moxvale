@@ -33,6 +33,15 @@
             <span class="feature-settings-icon" aria-hidden="true">&#9881;</span>
           </button>
         </li>
+        <li>
+          <button type="button" class="feature-row" data-feature="deck-tags">
+            <span class="feature-text">
+              <span class="feature-name">Deck Tags</span>
+              <span class="feature-desc">Auto-tag untagged cards using your deck's existing tags</span>
+            </span>
+            <span class="feature-settings-icon" aria-hidden="true">&#9881;</span>
+          </button>
+        </li>
       </ul>
     </section>
 
@@ -89,6 +98,13 @@
         </span>
         <input type="range" id="battlefieldScaleSlider" min="50" max="200" step="5" value="100" />
       </label>
+    </section>
+
+    <section id="screen-deck-tags" class="screen" hidden>
+      <p class="hint">Looks at cards already tagged in the current deck, learns which Scryfall tags tend to go with each of your tags, then applies the best match to untagged cards - by simulating a Shift+Click on each card to open Moxfield's own "Change Tags" dialog. Open a deck on Moxfield first. Experimental: opening the dialog and saving it are both automated guesses, so this may not work on every deck yet - check the console for details if it doesn't.</p>
+
+      <button id="autoTagButton" type="button">Tag untagged cards</button>
+      <div id="autoTagMessage" class="message"></div>
     </section>
   </div>
   <script src="popup.js"></script>

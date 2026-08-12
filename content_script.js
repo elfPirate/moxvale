@@ -299,26 +299,28 @@ function createTagButton() {
 const TAG_REFRESH_DELAY_MS = 4000;
 const MAX_TAG_REFRESH_RETRIES = 10;
 
-function scheduleTagRetry(cardName, selectEl, retryCount = 1) {
-  if (!selectEl || !selectEl.isConnected) {
-    debugLog('scheduleTagRetry aborted: select not connected', { cardName, retryCount });
+function scheduleTagRetry(cardName, card, selectEl, retryCount = 1) {
+  if (!card || !card.isConnected) {
+    debugLog('scheduleTagRetry aborted: card not connected', { cardName, retryCount });
     return;
   }
   if (retryCount > MAX_TAG_REFRESH_RETRIES) {
     debugLog('scheduleTagRetry stopped: max retries reached', { cardName, retryCount });
-    populateTagSelect(selectEl, [], 'No tagger tags available');
-    selectEl.title = 'Tagger lookup timed out';
+    if (selectEl) {
+      populateTagSelect(selectEl, [], 'No tagger tags available');
+      selectEl.title = 'Tagger lookup timed out';
+    }
     dispatchTaggerEvent('scryfall-tags-error', { error: 'Tagger cache not ready after retries' });
     return;
   }
 
   debugLog('scheduleTagRetry', { cardName, retryCount });
   setTimeout(() => {
-    if (!selectEl || !selectEl.isConnected) {
-      debugLog('retry aborted: select detached', { cardName, retryCount });
+    if (!card || !card.isConnected) {
+      debugLog('retry aborted: card detached', { cardName, retryCount });
       return;
     }
-    loadScryfallTags(cardName, selectEl, retryCount + 1);
+    loadScryfallTags(cardName, card, selectEl, retryCount + 1);
   }, TAG_REFRESH_DELAY_MS);
 }
 
@@ -375,51 +377,350 @@ async function requestOracleTags(oracleId) {
   }
 }
 
-async function loadScryfallTags(cardName, selectEl, retryCount = 1) {
-  if (!selectEl) return;
-  selectEl.classList.remove('scryfall-tag-button-error');
-  populateTagSelect(selectEl, [], 'Loading tags...');
-  selectEl.title = 'Loading Scryfall tags...';
+// ---- Deck auto-tagger ----
+// Applies Moxfield's own custom deck tags (not the Scryfall dropdown above)
+// to untagged cards, by inferring which tag fits best from cards that are
+// already tagged.
+//
+// Moxfield has no public API for reading/writing tags, and its card grid
+// doesn't render tags as plain DOM pills we can just scrape. The mechanism
+// below is reverse-engineered from natefinch/moxtags
+// (https://github.com/natefinch/moxtags), which found that Shift+Click on a
+// card opens Moxfield's native "Change Tags" dialog: a role="dialog" headed
+// "Change Tags for {name}" containing a single text input holding a
+// comma-separated list of tags, each prefixed `#` (deck-scoped) or `#!`
+// (account-global). moxtags only fills that input for a dialog the user
+// already opened by hand and leaves saving to them - it never opens the
+// dialog or submits it itself. To drive this unattended across every
+// untagged card, this code also simulates the Shift+Click that opens the
+// dialog and looks for Moxfield's own save button to click afterward; both
+// of those steps are our own best guess and unverified against moxtags.
+
+async function getCardOracleTags(cardName) {
+  try {
+    const response = await fetch(`${SCRYFALL_API}${encodeURIComponent(cardName)}`);
+    if (!response.ok) return [];
+    const cardData = await response.json();
+    if (!cardData.oracle_id) return [];
+    const result = await requestOracleTags(cardData.oracle_id);
+    return Array.isArray(result.tags) ? result.tags : [];
+  } catch (error) {
+    debugLog('getCardOracleTags error', { cardName, error: error.message });
+    return [];
+  }
+}
+
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function waitFor(conditionFn, timeoutMs, intervalMs = 100) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const value = conditionFn();
+    if (value) return value;
+    await wait(intervalMs);
+  }
+  return null;
+}
+
+function isChangeTagsDialog(el) {
+  if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+  const isDialog = el.tagName?.toLowerCase() === 'dialog' || el.getAttribute?.('role') === 'dialog';
+  if (!isDialog) return false;
+  const text = el.textContent || '';
+  return text.includes('Change Tags for') && text.includes('Custom Tags');
+}
+
+function findOpenChangeTagsDialog() {
+  const candidates = document.querySelectorAll('dialog, [role="dialog"]');
+  for (const el of candidates) {
+    if (isChangeTagsDialog(el)) return el;
+  }
+  return null;
+}
+
+function findCardNameElement(card) {
+  for (const selector of NAME_SELECTORS) {
+    const el = card.querySelector(selector);
+    if (el && el.textContent.trim()) return el;
+  }
+  return null;
+}
+
+// Speculative: assumes Shift+Click anywhere on the card's name element opens
+// the same "Change Tags" dialog a real user gets from shift-clicking a card.
+function shiftClick(el) {
+  const opts = { bubbles: true, cancelable: true, shiftKey: true, view: window };
+  el.dispatchEvent(new MouseEvent('mousedown', opts));
+  el.dispatchEvent(new MouseEvent('mouseup', opts));
+  el.dispatchEvent(new MouseEvent('click', opts));
+}
+
+async function openChangeTagsDialog(card) {
+  const target = findCardNameElement(card) || card;
+  shiftClick(target);
+  return waitFor(() => findOpenChangeTagsDialog(), 3000);
+}
+
+function findDialogTagsInput(dialog) {
+  return dialog.querySelector('input[type="search"], input[type="text"], input');
+}
+
+// Speculative: moxtags never submits the dialog, so this label match for a
+// save/update/apply button is our own guess, not something confirmed there.
+function findDialogSaveButton(dialog) {
+  return Array.from(dialog.querySelectorAll('button')).find(b => /^(save|update|apply)\b/i.test(b.textContent.trim())) || null;
+}
+
+function findDialogCancelButton(dialog) {
+  return (
+    Array.from(dialog.querySelectorAll('button')).find(b => /^(cancel|close)\b/i.test(b.textContent.trim())) ||
+    dialog.querySelector('button[aria-label*="close" i]') ||
+    null
+  );
+}
+
+function parseDialogTags(input) {
+  return input.value
+    .split(',')
+    .map(t => t.trim())
+    .filter(Boolean)
+    .map(t => t.replace(/^#!?/, ''));
+}
+
+// Mirrors moxtags' addTagToCustomInput: title-cases the tag, prefixes it
+// (# for deck-scoped, #! for account-global), and appends it to the
+// existing comma-separated list unless already present (case-insensitive).
+function appendDialogTag(input, tagName, prefix = '#') {
+  const display = tagName.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const hashTag = `${prefix}${display}`;
+  const currentVal = input.value.trim();
+  const existing = currentVal
+    .split(',')
+    .map(t => t.trim().toLowerCase())
+    .filter(Boolean);
+  if (existing.includes(hashTag.toLowerCase())) return false;
+
+  const newVal = currentVal ? `${currentVal}, ${hashTag}` : hashTag;
+  setNativeInputValue(input, newVal);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+}
+
+async function closeDialog(dialog, { save }) {
+  const button = save ? findDialogSaveButton(dialog) : findDialogCancelButton(dialog);
+  if (button) {
+    button.click();
+  } else {
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true })
+    );
+  }
+  await waitFor(() => !findOpenChangeTagsDialog(), 3000);
+}
+
+async function readCardTagsViaDialog(card) {
+  const dialog = await openChangeTagsDialog(card);
+  if (!dialog) return { ok: false, reason: 'no-dialog' };
+
+  const input = findDialogTagsInput(dialog);
+  if (!input) {
+    await closeDialog(dialog, { save: false });
+    return { ok: false, reason: 'no-input' };
+  }
+
+  const tags = parseDialogTags(input);
+  await closeDialog(dialog, { save: false });
+  return { ok: true, tags };
+}
+
+async function applyMoxfieldTag(card, tagName) {
+  const dialog = await openChangeTagsDialog(card);
+  if (!dialog) {
+    debugLog('applyMoxfieldTag: dialog did not open', { tagName });
+    return { ok: false, reason: 'no-dialog' };
+  }
+
+  const input = findDialogTagsInput(dialog);
+  if (!input) {
+    debugLog('applyMoxfieldTag: no tags input in dialog', { tagName });
+    await closeDialog(dialog, { save: false });
+    return { ok: false, reason: 'no-input' };
+  }
+
+  appendDialogTag(input, tagName);
+  await closeDialog(dialog, { save: true });
+  return { ok: true };
+}
+
+// Builds, per existing Moxfield tag, a frequency count of the Scryfall
+// oracle tags seen on cards already carrying that tag - e.g. if most cards
+// tagged "Removal" also carry the oracle tag "removal", that pairing scores
+// high for future matches.
+async function buildTagSignatures(taggedCards) {
+  const signatures = new Map();
+
+  for (const { name, moxfieldTags } of taggedCards) {
+    const oracleTags = await getCardOracleTags(name);
+    if (!oracleTags.length) continue;
+    moxfieldTags.forEach(tag => {
+      if (!signatures.has(tag)) signatures.set(tag, new Map());
+      const counts = signatures.get(tag);
+      oracleTags.forEach(oracleTag => counts.set(oracleTag, (counts.get(oracleTag) || 0) + 1));
+    });
+  }
+
+  return signatures;
+}
+
+function pickBestTag(oracleTags, signatures) {
+  let best = null;
+  let bestScore = 0;
+  signatures.forEach((counts, moxfieldTag) => {
+    const score = oracleTags.reduce((sum, oracleTag) => sum + (counts.get(oracleTag) || 0), 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = moxfieldTag;
+    }
+  });
+  return best;
+}
+
+async function autoTagDeck() {
+  const cards = new Set();
+  CARD_SELECTORS.forEach(selector => {
+    document.querySelectorAll(selector).forEach(card => cards.add(card));
+  });
+
+  const cardEntries = Array.from(cards)
+    .map(card => ({ card, name: findCardName(card) }))
+    .filter(entry => entry.name);
+
+  debugLog('autoTagDeck: opening each card\'s tag dialog to read current state', { count: cardEntries.length });
+
+  // Moxfield doesn't expose tags as plain DOM pills, so the only way to
+  // learn a card's current tags is to open its "Change Tags" dialog and
+  // read the input - once per card, before writing anything.
+  const tagged = [];
+  const untagged = [];
+  for (const entry of cardEntries) {
+    const result = await readCardTagsViaDialog(entry.card);
+    if (!result.ok) {
+      debugLog('autoTagDeck: could not read tags for card', { name: entry.name, reason: result.reason });
+      continue;
+    }
+    if (result.tags.length) {
+      tagged.push({ ...entry, moxfieldTags: result.tags });
+    } else {
+      untagged.push(entry);
+    }
+  }
+
+  debugLog('autoTagDeck scan', { taggedCount: tagged.length, untaggedCount: untagged.length });
+
+  if (!tagged.length) {
+    return { ok: false, error: 'No cards with existing tags found in this deck - need at least one tagged card to learn from.' };
+  }
+  if (!untagged.length) {
+    return { ok: true, taggedCount: 0, skippedCount: 0, total: 0, message: 'No untagged cards found.' };
+  }
+
+  const signatures = await buildTagSignatures(tagged);
+
+  let taggedCount = 0;
+  let skippedCount = 0;
+  const details = [];
+
+  for (const { card, name } of untagged) {
+    const oracleTags = await getCardOracleTags(name);
+    const bestTag = oracleTags.length ? pickBestTag(oracleTags, signatures) : null;
+
+    if (!bestTag) {
+      skippedCount += 1;
+      details.push({ name, status: 'skipped', reason: 'no matching signature' });
+      continue;
+    }
+
+    const result = await applyMoxfieldTag(card, bestTag);
+    if (result.ok) {
+      taggedCount += 1;
+      details.push({ name, status: 'tagged', tag: bestTag });
+    } else {
+      skippedCount += 1;
+      details.push({ name, status: 'failed', tag: bestTag, reason: result.reason });
+    }
+  }
+
+  debugLog('autoTagDeck done', { taggedCount, skippedCount, details });
+  return { ok: true, taggedCount, skippedCount, total: untagged.length, details };
+}
+
+if (extensionRuntime && extensionRuntime.runtime && extensionRuntime.runtime.onMessage) {
+  extensionRuntime.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === 'autoTagDeck') {
+      autoTagDeck()
+        .then(sendResponse)
+        .catch(error => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
+    return undefined;
+  });
+}
+
+async function loadScryfallTags(cardName, card, selectEl, retryCount = 1) {
+  if (!card) return;
+  if (selectEl) {
+    populateTagSelect(selectEl, [], 'Loading tags...');
+    selectEl.title = 'Loading tags...';
+    selectEl.classList.remove('scryfall-tag-button-error');
+  }
 
   try {
     debugLog('fetch card start', { cardName });
     const response = await fetch(`${SCRYFALL_API}${encodeURIComponent(cardName)}`);
     debugLog('fetch card response', { status: response.status });
     if (!response.ok) {
-      populateTagSelect(selectEl, []);
-      selectEl.title = response.status === 404 ? 'No Scryfall match' : 'Scryfall lookup failed';
+      if (selectEl) {
+        populateTagSelect(selectEl, [], response.status === 404 ? 'No Scryfall match' : 'Scryfall lookup failed');
+        selectEl.title = response.status === 404 ? 'No Scryfall match' : 'Scryfall lookup failed';
+      }
       dispatchTaggerEvent('scryfall-tags-error', { error: `Card fetch failed: ${response.status}` });
       return;
     }
 
-    const card = await response.json();
-    debugLog('card data', { oracle_id: card.oracle_id, name: card.name, keywords: card.keywords });
-    let tags = [];
-    let tagSource = 'fallback';
+    const cardData = await response.json();
+    debugLog('card data', { oracle_id: cardData.oracle_id, name: cardData.name, keywords: cardData.keywords });
+    let dropdownTags = [];
 
-    if (card.oracle_id) {
-      const result = await requestOracleTags(card.oracle_id);
+    if (cardData.oracle_id) {
+      const result = await requestOracleTags(cardData.oracle_id);
       if (result.error) {
-        populateTagSelect(selectEl, [], 'No tagger response');
-        selectEl.title = 'No tagger response';
+        if (selectEl) {
+          populateTagSelect(selectEl, [], 'No tagger response');
+          selectEl.title = 'No tagger response';
+        }
         dispatchTaggerEvent('scryfall-tags-debug', { message: 'tagger response error', detail: result });
       }
       if (Array.isArray(result.tags) && result.tags.length) {
-        tags = result.tags.map(tag => ({ label: tag, query: `otag:"${escapeSearchValue(tag)}"` }));
-        tagSource = 'tagger';
+        dropdownTags = result.tags.map(tag => ({ label: tag, query: `otag:"${escapeSearchValue(tag)}"` }));
       } else if (result.refreshing) {
-        populateTagSelect(selectEl, [], 'Scraping tags...');
-        selectEl.title = 'Scraping tag data, please wait';
+        if (selectEl) {
+          populateTagSelect(selectEl, [], 'Scraping tags...');
+          selectEl.title = 'Scraping tag data, please wait';
+        }
         dispatchTaggerEvent('scryfall-tags-progress', {
           status: 'refreshing',
           progress: result.progress || { bytes_processed: 0, total_bytes: 0, percent: 0 }
         });
-        scheduleTagRetry(cardName, selectEl, retryCount);
+        scheduleTagRetry(cardName, card, selectEl, retryCount);
         return;
       } else {
-        debugLog('Tagger response empty or missing tags', { cardName, result });
-        populateTagSelect(selectEl, [], 'No oracle tags found');
-        selectEl.title = 'No oracle tags found';
+        if (selectEl) {
+          populateTagSelect(selectEl, [], 'No oracle tags found');
+          selectEl.title = 'No oracle tags found';
+        }
         dispatchTaggerEvent('scryfall-tags-loaded', {
           status: 'none',
           tags: [],
@@ -428,8 +729,10 @@ async function loadScryfallTags(cardName, selectEl, retryCount = 1) {
         return;
       }
     } else {
-      populateTagSelect(selectEl, [], 'No card oracle_id');
-      selectEl.title = 'No card oracle_id';
+      if (selectEl) {
+        populateTagSelect(selectEl, [], 'No card oracle_id');
+        selectEl.title = 'No card oracle_id';
+      }
       dispatchTaggerEvent('scryfall-tags-loaded', {
         status: 'none',
         tags: [],
@@ -438,20 +741,23 @@ async function loadScryfallTags(cardName, selectEl, retryCount = 1) {
       return;
     }
 
-    debugLog('final dropdown tags', { tags, tagSource });
-    populateTagSelect(selectEl, tags);
-    selectEl.title = tags.length
-      ? 'Choose an oracle tag to search (toggle "open in new tab" in the extension popup)'
-      : 'No oracle tags available';
+    if (selectEl) {
+      populateTagSelect(selectEl, dropdownTags);
+      selectEl.title = dropdownTags.length
+        ? 'Choose an oracle tag to search (toggle "open in new tab" in the extension popup)'
+        : 'No oracle tags available';
+    }
     dispatchTaggerEvent('scryfall-tags-loaded', {
-      status: tags.length ? 'loaded' : 'fallback',
-      tags,
-      source: tagSource
+      status: dropdownTags.length ? 'loaded' : 'fallback',
+      tags: dropdownTags,
+      source: dropdownTags.length ? 'tagger' : 'none'
     });
   } catch (error) {
-    populateTagSelect(selectEl, []);
-    selectEl.title = 'Scryfall lookup failed';
-    selectEl.classList.add('scryfall-tag-button-error');
+    if (selectEl) {
+      populateTagSelect(selectEl, [], 'Scryfall lookup failed');
+      selectEl.title = 'Scryfall lookup failed';
+      selectEl.classList.add('scryfall-tag-button-error');
+    }
     dispatchTaggerEvent('scryfall-tags-error', { error: error.message });
     debugLog('loadScryfallTags error', { error: error.message });
     console.warn('Moxfield Scryfall Tags:', error);
@@ -481,9 +787,10 @@ function attachTagButton(card) {
   } else {
     container.appendChild(wrapper);
   }
+
   card.setAttribute(INJECTED_FLAG, 'true');
   const selectEl = wrapper.querySelector('.scryfall-tag-select');
-  loadScryfallTags(cardName, selectEl);
+  loadScryfallTags(cardName, card, selectEl);
 }
 
 function scanCards() {
