@@ -11,6 +11,7 @@
     "https://api.scryfall.com/*",
     "https://scryfall.com/*",
     "https://scryfall-data.s3.amazonaws.com/*",
+    "https://api2.moxfield.com/*",
     "*://*.moxfield.com/*"
   ],
   "background": {

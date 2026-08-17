@@ -1,10 +1,17 @@
 const DB_NAME = 'scryfallTaggerDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const META_STORE = 'metadata';
 const ORACLE_TAG_STORE = 'oracleTags';
+const CARD_NAME_STORE = 'cardNameIndex';
 const BULK_INDEX_URL = 'https://api.scryfall.com/bulk-data';
 const ORACLE_TAG_TYPE = 'oracle_tags';
 const META_KEY = 'oracle_tags';
+// Scryfall's own "oracle_cards" bulk export (one entry per unique card,
+// deduped across printings) - used to resolve a card name to its oracle_id
+// entirely from local IndexedDB, so neither Search Tagger nor the deck
+// auto-tagger has to hit Scryfall's live API just to look up an oracle_id.
+const CARD_INDEX_TYPE = 'oracle_cards';
+const CARD_INDEX_META_KEY = 'card_name_index';
 
 const browserApi = typeof browser !== 'undefined' ? browser : chrome;
 
@@ -48,6 +55,9 @@ function openDb() {
       }
       if (!db.objectStoreNames.contains(ORACLE_TAG_STORE)) {
         db.createObjectStore(ORACLE_TAG_STORE, { keyPath: 'oracle_id' });
+      }
+      if (!db.objectStoreNames.contains(CARD_NAME_STORE)) {
+        db.createObjectStore(CARD_NAME_STORE, { keyPath: 'name' });
       }
     };
 
@@ -109,6 +119,27 @@ async function putOracleTagsBatch(entries) {
   });
 }
 
+async function getCardOracleIdByName(name) {
+  const store = await getStore(CARD_NAME_STORE, 'readonly');
+  return new Promise((resolve, reject) => {
+    const request = store.get(name.toLowerCase());
+    request.onsuccess = () => resolve(request.result || null);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function putCardNameBatch(entries) {
+  if (!entries.length) return;
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(CARD_NAME_STORE, 'readwrite');
+    const store = tx.objectStore(CARD_NAME_STORE);
+    entries.forEach(entry => store.put(entry));
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB batch put failed'));
+  });
+}
+
 function normalizeTag(tag) {
   if (typeof tag === 'string') return tag;
   if (!tag) return null;
@@ -138,6 +169,65 @@ async function fetchBulkDataIndex() {
 function findOracleTagIndexEntry(bulkIndex) {
   if (!Array.isArray(bulkIndex.data)) return null;
   return bulkIndex.data.find(entry => entry.type === ORACLE_TAG_TYPE);
+}
+
+function findCardIndexEntry(bulkIndex) {
+  if (!Array.isArray(bulkIndex.data)) return null;
+  return bulkIndex.data.find(entry => entry.type === CARD_INDEX_TYPE);
+}
+
+async function ensureCardIndex(force = false) {
+  const bulkIndex = await fetchBulkDataIndex();
+  const entry = findCardIndexEntry(bulkIndex);
+  if (!entry) {
+    throw new Error('No oracle_cards bulk data entry found');
+  }
+
+  const metadata = await getMetadata(CARD_INDEX_META_KEY);
+  if (!force && metadata?.updated_at === entry.updated_at) {
+    return { updated_at: metadata.updated_at, record_count: metadata.record_count };
+  }
+
+  console.log('[Scryfall Tagger] Card name index download starting...', entry.download_uri);
+  startKeepAlive();
+  try {
+    const response = await fetch(entry.download_uri);
+    if (!response.ok) {
+      throw new Error(`Card index download failed: ${response.status}`);
+    }
+    const cards = await response.json();
+    console.log(`[Scryfall Tagger] Card index: parsed ${cards.length} oracle cards`);
+
+    const BATCH_SIZE = 500;
+    let batch = [];
+    let stored = 0;
+    for (const card of cards) {
+      if (!card.name || !card.oracle_id) continue;
+      batch.push({ name: card.name.toLowerCase(), oracle_id: card.oracle_id });
+      if (batch.length >= BATCH_SIZE) {
+        await putCardNameBatch(batch);
+        stored += batch.length;
+        batch = [];
+      }
+    }
+    if (batch.length) {
+      await putCardNameBatch(batch);
+      stored += batch.length;
+    }
+
+    await putMetadata({
+      key: CARD_INDEX_META_KEY,
+      updated_at: entry.updated_at,
+      downloaded_at: new Date().toISOString(),
+      download_uri: entry.download_uri,
+      record_count: stored
+    });
+
+    console.log(`[Scryfall Tagger] Card index stored ${stored} name -> oracle_id mappings`);
+    return { updated_at: entry.updated_at, record_count: stored };
+  } finally {
+    stopKeepAlive();
+  }
 }
 
 async function flushTagBatch(tagMap) {
@@ -200,24 +290,30 @@ async function downloadAndStoreOracleTags(uri) {
   }
 }
 
-async function downloadAndStoreOracleTagsInner(uri) {
+// Scryfall's oracle-tags export only stores `taggings` on leaf tags - a
+// parent tag like "tutor" has an empty taggings array of its own. A card
+// tagged "tutor-to-top" or "tutor-enchantment" needs its ancestor labels
+// (walked via each tag's parent_ids) inherited onto it, or broad deck tags
+// like "tutor" can never match it even though it obviously belongs. So this
+// download runs in two passes over the same file: pass 1 builds the tag
+// hierarchy graph (id -> {label, parentIds}), pass 2 walks each tagged
+// card's ancestor chain and stores every inherited label alongside its own.
+async function streamGzipJsonl(uri, { onRecord, onProgress } = {}) {
   const response = await fetch(uri);
   if (!response.ok) {
     throw new Error(`Oracle tag file download failed: ${response.status}`);
   }
 
   const totalBytes = parseInt(response.headers.get('content-length') || '0', 10) || null;
-  refreshState.total_bytes = totalBytes;
-  refreshState.current_uri = uri;
-  refreshState.bytes_processed = 0;
-  refreshState.percent = 0;
-  console.log('[Scryfall Tagger] Download started. Total bytes:', totalBytes);
+  let bytesProcessed = 0;
+  let lastProgressUpdate = Date.now();
 
   const countingStream = new TransformStream({
-    transform(chunk, controller) {
-      refreshState.bytes_processed += chunk.byteLength || 0;
-      if (refreshState.total_bytes) {
-        refreshState.percent = Math.min(100, Math.round((refreshState.bytes_processed / refreshState.total_bytes) * 100));
+    async transform(chunk, controller) {
+      bytesProcessed += chunk.byteLength || 0;
+      if (onProgress && Date.now() - lastProgressUpdate > 1000) {
+        lastProgressUpdate = Date.now();
+        await onProgress(bytesProcessed, totalBytes);
       }
       controller.enqueue(chunk);
     }
@@ -227,31 +323,15 @@ async function downloadAndStoreOracleTagsInner(uri) {
   const textStream = decompressedStream.pipeThrough(new TextDecoderStream());
   const reader = textStream.getReader();
   let buffer = '';
-  const tagMap = new Map();
-  const BATCH_SIZE = 200;
   let lineCount = 0;
-  let lastProgressUpdate = Date.now();
-  let recordsParsed = 0;
-  let tagsMapped = 0;
 
-  const flushBatch = async () => {
-    if (!tagMap.size) return;
-    console.log(`[Scryfall Tagger] Flushing batch: ${tagMap.size} oracle_ids, ${tagsMapped} total tag mappings`);
-    await flushTagBatch(tagMap);
-    tagsMapped = 0;  // Reset counter after flush
-    tagMap.clear();
-  };
-
-  const updateProgress = async () => {
-    await updateMetadataFields({
-      status: 'refreshing',
-      progress: {
-        bytes_processed: refreshState.bytes_processed,
-        total_bytes: refreshState.total_bytes,
-        percent: refreshState.percent
-      },
-      last_progress_at: new Date().toISOString()
-    });
+  const parseLine = async line => {
+    if (!line) return;
+    try {
+      await onRecord?.(JSON.parse(line));
+    } catch (error) {
+      console.warn('Scryfall Tagger background: failed to parse line', error);
+    }
   };
 
   while (true) {
@@ -263,61 +343,160 @@ async function downloadAndStoreOracleTagsInner(uri) {
     while ((newlineIndex = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, newlineIndex).trim();
       buffer = buffer.slice(newlineIndex + 1);
-      if (!line) continue;
-
-      try {
-        const record = JSON.parse(line);
-        if (record.object === 'tag' && record.type === 'oracle' && record.label && Array.isArray(record.taggings)) {
-          recordsParsed += 1;
-          const normalizedLabel = normalizeTag(record.label);
-          for (const tagging of record.taggings) {
-            if (!tagging?.oracle_id) continue;
-            const existing = tagMap.get(tagging.oracle_id) || [];
-            existing.push(normalizedLabel);
-            tagMap.set(tagging.oracle_id, existing);
-            tagsMapped += 1;
-          }
-        }
-      } catch (error) {
-        console.warn('Scryfall Tagger background: failed to parse line', error);
-      }
-
       lineCount += 1;
-      if (lineCount % 10000 === 0) {
-        console.log(`[Scryfall Tagger] Parsed ${lineCount} lines, found ${recordsParsed} oracle tags, mapped ${tagsMapped} tag instances to oracle_ids`);
-      }
-      if (tagMap.size >= BATCH_SIZE) {
-        await flushBatch();
-      }
-    }
-
-    if (Date.now() - lastProgressUpdate > 1000) {
-      lastProgressUpdate = Date.now();
-      await updateProgress();
+      await parseLine(line);
     }
   }
 
   if (buffer.trim()) {
-    try {
-      const record = JSON.parse(buffer.trim());
-      if (record.object === 'tag' && record.type === 'oracle' && record.label && Array.isArray(record.taggings)) {
-        const normalizedLabel = normalizeTag(record.label);
-        for (const tagging of record.taggings) {
-          if (!tagging?.oracle_id) continue;
-          const existing = tagMap.get(tagging.oracle_id) || [];
-          existing.push(normalizedLabel);
-          tagMap.set(tagging.oracle_id, existing);
-        }
-      }
-    } catch (error) {
-      console.warn('Scryfall Tagger background: failed to parse last line', error);
-    }
+    lineCount += 1;
+    await parseLine(buffer.trim());
   }
 
+  if (onProgress) await onProgress(bytesProcessed, totalBytes);
+  return { lineCount, totalBytes };
+}
+
+function getParentIds(record) {
+  if (Array.isArray(record.parent_ids)) return record.parent_ids;
+  if (Array.isArray(record.parentIds)) return record.parentIds;
+  if (record.parent_id) return [record.parent_id];
+  if (Array.isArray(record.ancestor_ids)) return record.ancestor_ids;
+  return [];
+}
+
+async function reportProgress(bytesProcessed, totalBytes, percent) {
+  refreshState.total_bytes = totalBytes;
+  refreshState.bytes_processed = bytesProcessed;
+  refreshState.percent = percent;
+  await updateMetadataFields({
+    status: 'refreshing',
+    progress: { bytes_processed: bytesProcessed, total_bytes: totalBytes, percent },
+    last_progress_at: new Date().toISOString()
+  });
+}
+
+async function buildOracleTagGraph(uri) {
+  const graph = new Map();
+  let sampleKeys = null;
+  let sampleParentIds = null;
+  let skippedNoId = 0;
+  const { lineCount } = await streamGzipJsonl(uri, {
+    onRecord: record => {
+      if (record.object !== 'tag' || record.type !== 'oracle' || !record.label) return;
+      // Log the very first oracle tag record's raw keys BEFORE filtering on
+      // `id` - if our guess at the id/parent field names is wrong, this is
+      // the only way to see the real shape instead of everything silently
+      // being skipped with no trace.
+      if (!sampleKeys) {
+        sampleKeys = Object.keys(record);
+        sampleParentIds = getParentIds(record);
+        console.log('[Scryfall Tagger] Sample oracle tag record keys:', sampleKeys, '| id:', record.id, '| parentIds found:', sampleParentIds);
+      }
+      if (!record.id) {
+        skippedNoId += 1;
+        return;
+      }
+      graph.set(record.id, { label: normalizeTag(record.label), parentIds: getParentIds(record) });
+    },
+    onProgress: (bytesProcessed, totalBytes) => reportProgress(
+      bytesProcessed,
+      totalBytes,
+      totalBytes ? Math.min(20, Math.round((bytesProcessed / totalBytes) * 20)) : refreshState.percent
+    )
+  });
+  console.log(`[Scryfall Tagger] Tag graph built: ${graph.size} tags from ${lineCount} lines (${skippedNoId} records had no id)`);
+  return { graph, sampleKeys, sampleParentIds };
+}
+
+function collectAncestorLabels(tagId, graph, cache) {
+  if (cache.has(tagId)) return cache.get(tagId);
+  const node = graph.get(tagId);
+  const labels = new Set();
+  if (node) {
+    const visited = new Set([tagId]);
+    const stack = [...node.parentIds];
+    while (stack.length) {
+      const parentId = stack.pop();
+      if (visited.has(parentId)) continue;
+      visited.add(parentId);
+      const parentNode = graph.get(parentId);
+      if (!parentNode) continue;
+      labels.add(parentNode.label);
+      stack.push(...parentNode.parentIds);
+    }
+  }
+  const result = Array.from(labels);
+  cache.set(tagId, result);
+  return result;
+}
+
+async function downloadTaggingsWithAncestors(uri, graph) {
+  const tagMap = new Map();
+  const ancestorCache = new Map();
+  const BATCH_SIZE = 200;
+  let recordsParsed = 0;
+  let tagsMapped = 0;
+  let parsedLines = 0;
+
+  const flushBatch = async () => {
+    if (!tagMap.size) return;
+    console.log(`[Scryfall Tagger] Flushing batch: ${tagMap.size} oracle_ids, ${tagsMapped} total tag mappings`);
+    await flushTagBatch(tagMap);
+    tagsMapped = 0;
+    tagMap.clear();
+  };
+
+  const { lineCount } = await streamGzipJsonl(uri, {
+    onRecord: async record => {
+      parsedLines += 1;
+      if (parsedLines % 10000 === 0) {
+        console.log(`[Scryfall Tagger] Parsed ${parsedLines} lines, found ${recordsParsed} oracle tags, mapped ${tagsMapped} tag instances to oracle_ids`);
+      }
+      if (record.object !== 'tag' || record.type !== 'oracle' || !record.label || !Array.isArray(record.taggings)) return;
+      recordsParsed += 1;
+      const labels = [normalizeTag(record.label), ...(record.id ? collectAncestorLabels(record.id, graph, ancestorCache) : [])];
+      for (const tagging of record.taggings) {
+        if (!tagging?.oracle_id) continue;
+        const existing = tagMap.get(tagging.oracle_id) || [];
+        existing.push(...labels);
+        tagMap.set(tagging.oracle_id, existing);
+        tagsMapped += labels.length;
+      }
+      if (tagMap.size >= BATCH_SIZE) {
+        await flushBatch();
+      }
+    },
+    onProgress: (bytesProcessed, totalBytes) => reportProgress(
+      bytesProcessed,
+      totalBytes,
+      totalBytes ? Math.min(100, 20 + Math.round((bytesProcessed / totalBytes) * 80)) : refreshState.percent
+    )
+  });
+
   await flushBatch();
-  await updateProgress();
   console.log(`[Scryfall Tagger] Download complete. Total lines: ${lineCount}, records parsed: ${recordsParsed}`);
   return lineCount;
+}
+
+async function downloadAndStoreOracleTagsInner(uri) {
+  refreshState.current_uri = uri;
+  refreshState.bytes_processed = 0;
+  refreshState.percent = 0;
+
+  console.log('[Scryfall Tagger] Pass 1/2: building tag hierarchy graph...');
+  const { graph, sampleKeys, sampleParentIds } = await buildOracleTagGraph(uri);
+
+  console.log('[Scryfall Tagger] Pass 2/2: downloading taggings and inheriting ancestor tags...');
+  const lineCount = await downloadTaggingsWithAncestors(uri, graph);
+
+  refreshState.percent = 100;
+  return {
+    lineCount,
+    tagGraphSize: graph.size,
+    sampleRecordKeys: sampleKeys,
+    sampleParentIds
+  };
 }
 
 async function getCacheInfo() {
@@ -326,6 +505,9 @@ async function getCacheInfo() {
     updated_at: metadata?.updated_at || null,
     downloaded_at: metadata?.downloaded_at || null,
     download_uri: metadata?.download_uri || null,
+    tag_graph_size: metadata?.tag_graph_size ?? null,
+    sample_record_keys: metadata?.sample_record_keys || null,
+    sample_parent_ids: metadata?.sample_parent_ids || null,
     status: refreshState.status,
     refresh_progress: {
       bytes_processed: refreshState.bytes_processed,
@@ -363,7 +545,7 @@ async function ensureOracleTagData(force = false) {
     }
   });
 
-  const lineCount = await downloadAndStoreOracleTags(entry.jsonl_download_uri);
+  const { lineCount, tagGraphSize, sampleRecordKeys, sampleParentIds } = await downloadAndStoreOracleTags(entry.jsonl_download_uri);
   refreshState.status = 'idle';
   refreshState.percent = 100;
   console.log(`[Scryfall Tagger] Download/storage complete. Stored ${lineCount} records. Setting status to idle.`);
@@ -373,6 +555,9 @@ async function ensureOracleTagData(force = false) {
     downloaded_at: new Date().toISOString(),
     download_uri: entry.jsonl_download_uri,
     record_count: lineCount,
+    tag_graph_size: tagGraphSize,
+    sample_record_keys: sampleRecordKeys,
+    sample_parent_ids: sampleParentIds,
     status: 'idle',
     progress: {
       bytes_processed: refreshState.bytes_processed,
@@ -453,10 +638,17 @@ async function handleMessage(message) {
         return { started: false, reason: 'refresh already in progress' };
       }
       refreshOracleTags().catch(error => console.error('Background refresh error:', error));
+      ensureCardIndex(true).catch(error => console.error('Card name index refresh failed:', error));
       return { started: true };
     }
     case 'getTagCacheInfo': {
       return await getCacheInfo();
+    }
+    case 'getCardOracleId': {
+      const name = message.name;
+      if (!name) return { oracle_id: null };
+      const record = await getCardOracleIdByName(name);
+      return { oracle_id: record?.oracle_id || null };
     }
     case 'debugInspectDatabase': {
       // Debug helper to inspect database contents
@@ -602,18 +794,21 @@ async function testLocalJSONL() {
 browserApi.runtime.onInstalled.addListener(() => {
   console.log('[Scryfall Tagger] Extension installed, ensuring oracle tag data...');
   ensureOracleTagData(false).catch(error => console.error('Scryfall Tagger init failed:', error));
+  ensureCardIndex(false).catch(error => console.error('Card name index init failed:', error));
   browserApi.alarms.create('refreshOracleTags', { periodInMinutes: 24 * 60 });
 });
 
 browserApi.runtime.onStartup.addListener(() => {
   console.log('[Scryfall Tagger] Browser started, ensuring oracle tag data...');
   ensureOracleTagData(false).catch(error => console.error('Scryfall Tagger startup failed:', error));
+  ensureCardIndex(false).catch(error => console.error('Card name index startup failed:', error));
 });
 
 if (browserApi.alarms) {
   browserApi.alarms.onAlarm.addListener(alarm => {
     if (alarm.name === 'refreshOracleTags') {
       refreshOracleTags();
+      ensureCardIndex(true).catch(error => console.error('Card name index refresh failed:', error));
     }
   });
 }

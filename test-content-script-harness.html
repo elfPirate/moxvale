@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Moxvale content_script.js harness</title>
+</head>
+<body>
+  <!--
+    Not a page for humans - test-suite.html loads this in a hidden iframe
+    purely so it can reach into contentWindow for content_script.js's
+    top-level functions (parseDeckLine, nameSimilarity, buildFormatRuleIndex,
+    etc.) to unit test them directly.
+
+    This has to be a separate document (not just inlined into test-suite.html)
+    because content_script.js and popup.js both declare top-level `const`
+    bindings with the same names (e.g. SETTINGS_STORAGE_KEY) - loading both
+    as <script> tags in one document throws a SyntaxError on the second
+    declaration, since top-level let/const in classic scripts share one
+    global lexical scope per document. Separate documents (iframes) each get
+    their own scope, so this only ever loads content_script.js.
+  -->
+  <script src="content_script.js"></script>
+</body>
+</html>

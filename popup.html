@@ -42,6 +42,15 @@
             <span class="feature-settings-icon" aria-hidden="true">&#9881;</span>
           </button>
         </li>
+        <li>
+          <button type="button" class="feature-row" data-feature="custom-formats">
+            <span class="feature-text">
+              <span class="feature-name">Custom Formats</span>
+              <span class="feature-desc">Paste in house-rule formats and flag banned cards</span>
+            </span>
+            <span class="feature-settings-icon" aria-hidden="true">&#9881;</span>
+          </button>
+        </li>
       </ul>
     </section>
 
@@ -101,10 +110,62 @@
     </section>
 
     <section id="screen-deck-tags" class="screen" hidden>
-      <p class="hint">Looks at cards already tagged in the current deck, learns which Scryfall tags tend to go with each of your tags, then applies the best match to untagged cards - by simulating a Shift+Click on each card to open Moxfield's own "Change Tags" dialog. Open a deck on Moxfield first. Experimental: opening the dialog and saving it are both automated guesses, so this may not work on every deck yet - check the console for details if it doesn't.</p>
+      <p class="hint">Looks at cards already tagged in the current deck, learns which Scryfall tags tend to go with each of your tags, then applies the best match to untagged cards by editing the deck's own Bulk Edit decklist and saving. If you're not already on the Bulk Edit page, this briefly redirects your current tab there to save, then brings you back. Open a deck on Moxfield first.</p>
 
       <button id="autoTagButton" type="button">Tag untagged cards</button>
       <div id="autoTagMessage" class="message"></div>
+
+      <div class="debug-section">
+        <span class="debug-label">Debug</span>
+        <div class="debug-row">
+          <button id="undoAutoTagButton" type="button">Undo last auto-tag</button>
+          <button id="copyOracleTagsButton" type="button">Copy added oracle tags</button>
+        </div>
+        <div id="debugMessage" class="message"></div>
+      </div>
+    </section>
+
+    <section id="screen-custom-formats" class="screen" hidden>
+      <p class="hint">Paste a custom format's rules below (banned list, points budget, deck size, singleton, a Scryfall query restricting the legal card pool) and save it. Pick one as "Active" to hide banned cards from Moxfield's search, merge the legal-pool query and banned-card exclusions into Moxfield's default deck-building search, and check a deck against its full rules.</p>
+
+      <div class="field">
+        <span class="label">Active format:</span>
+        <select id="activeFormatSelect"><option value="">None</option></select>
+      </div>
+
+      <div id="formatList" class="format-list"></div>
+
+      <button id="newFormatButton" type="button">+ New format</button>
+
+      <div id="formatEditor" class="format-editor" hidden>
+        <textarea id="formatTextarea" rows="16" placeholder="Format: My Format
+Deck Size: 100
+Singleton: yes
+Points Budget: 21
+Legal Pool: -is:reprint f:commander -ci>3 -is:gc
+
+Banned:
+Sol Ring
+Mana Drain
+
+Points:
+Mana Crypt: 3
+
+Restricted:
+Upheaval: 1"></textarea>
+        <div id="formatParseWarnings" class="message"></div>
+        <p class="hint">"Legal Pool" and each banned card are merged into Moxfield's own "Default Scryfall Query (Deck Building)" setting while this format is active - open that Moxfield settings page once to sync it.</p>
+        <div class="debug-row">
+          <button id="saveFormatButton" type="button">Save format</button>
+          <button id="cancelFormatButton" type="button">Cancel</button>
+        </div>
+      </div>
+
+      <div class="debug-section">
+        <span class="debug-label">Check current deck</span>
+        <button id="checkDeckButton" type="button">Check deck against active format</button>
+        <div id="checkDeckMessage" class="message"></div>
+      </div>
     </section>
   </div>
   <script src="popup.js"></script>

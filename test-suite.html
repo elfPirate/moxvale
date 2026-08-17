@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moxvale Test Suite</title>
+  <style>
+    body {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: #f5f5f5;
+      padding: 20px;
+      color: #141414;
+    }
+    h1 { font-size: 1.2rem; margin-bottom: 4px; }
+    #summary { font-size: 1rem; margin-bottom: 14px; font-weight: 700; }
+    #summary.pass { color: #1a7a1a; }
+    #summary.fail { color: #a11; }
+    .group-title {
+      margin-top: 18px;
+      font-size: 0.95rem;
+      font-weight: 700;
+      border-bottom: 1px solid #ccc;
+      padding-bottom: 4px;
+    }
+    ul { list-style: none; padding: 0; margin: 6px 0; }
+    li { padding: 3px 0; font-size: 0.85rem; }
+    li.pass { color: #1a7a1a; }
+    li.fail { color: #a11; font-weight: 700; }
+    li .detail { display: block; color: #555; font-weight: 400; margin-left: 18px; }
+    iframe { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Moxvale Test Suite</h1>
+  <p>
+    Unit tests for the deterministic/pure logic in content_script.js and
+    popup.js - deck-tag line parsing and tag matching, custom-format rule
+    parsing and evaluation. Open this file directly in a browser (no build
+    step, matching the rest of this extension's no-tooling setup) and read
+    the results below, or run it headlessly:
+    <code>chrome --headless=new --disable-gpu --enable-logging=stderr --v=1
+      --virtual-time-budget=5000 file:///.../test-suite.html</code>
+    and grep stderr for <code>MOXVALE_TESTS_DONE</code>.
+  </p>
+  <p>
+    <strong>Out of scope here</strong> (needs a live Moxfield page / real
+    network / real extension messaging, so it isn't covered by this
+    page - verify these manually against moxfield.com instead):
+    fetchDeckData, runBulkAutoTag/runBulkUndo, checkCustomFormatDeck,
+    syncFormatDefaultQuery, and anything else that touches fetch(), the
+    live decklist textarea, or chrome.storage/runtime.
+  </p>
+
+  <div id="summary">Running...</div>
+  <div id="results"></div>
+
+  <!--
+    content_script.js and popup.js each declare top-level const bindings
+    with the same names (e.g. SETTINGS_STORAGE_KEY) - loading both as
+    <script> tags in this document would throw a SyntaxError on the second
+    declaration. Each gets its own iframe/document/global scope instead;
+    see test-content-script-harness.html's comment for the full reasoning.
+  -->
+  <iframe id="csFrame" src="test-content-script-harness.html"></iframe>
+  <iframe id="popupFrame" src="popup.html"></iframe>
+
+  <script>
+    const groups = [];
+    let currentGroup = null;
+
+    function group(name) {
+      currentGroup = { name, tests: [] };
+      groups.push(currentGroup);
+    }
+
+    function test(name, fn) {
+      try {
+        fn();
+        currentGroup.tests.push({ name, pass: true });
+      } catch (error) {
+        currentGroup.tests.push({ name, pass: false, error: error.message });
+      }
+    }
+
+    function assertEqual(actual, expected, label) {
+      const a = JSON.stringify(actual);
+      const e = JSON.stringify(expected);
+      if (a !== e) {
+        throw new Error(`${label ? label + ': ' : ''}expected ${e}, got ${a}`);
+      }
+    }
+
+    function assertTrue(condition, label) {
+      if (!condition) throw new Error(label || 'expected condition to be true');
+    }
+
+    function assertNear(actual, expected, tolerance, label) {
+      if (Math.abs(actual - expected) > tolerance) {
+        throw new Error(`${label ? label + ': ' : ''}expected ~${expected} (+-${tolerance}), got ${actual}`);
+      }
+    }
+
+    function loadIframe(id) {
+      return new Promise(resolve => {
+        const el = document.getElementById(id);
+        el.addEventListener('load', () => resolve(el.contentWindow), { once: true });
+      });
+    }
+
+    function render() {
+      const resultsEl = document.getElementById('results');
+      const summaryEl = document.getElementById('summary');
+      resultsEl.innerHTML = '';
+
+      let passCount = 0;
+      let failCount = 0;
+      const failNames = [];
+
+      groups.forEach(g => {
+        const title = document.createElement('div');
+        title.className = 'group-title';
+        title.textContent = g.name;
+        resultsEl.appendChild(title);
+
+        const list = document.createElement('ul');
+        g.tests.forEach(t => {
+          if (t.pass) passCount += 1;
+          else { failCount += 1; failNames.push(`${g.name} > ${t.name}: ${t.error}`); }
+
+          const li = document.createElement('li');
+          li.className = t.pass ? 'pass' : 'fail';
+          li.textContent = `${t.pass ? 'PASS' : 'FAIL'} - ${t.name}`;
+          if (!t.pass) {
+            const detail = document.createElement('span');
+            detail.className = 'detail';
+            detail.textContent = t.error;
+            li.appendChild(detail);
+          }
+          list.appendChild(li);
+        });
+        resultsEl.appendChild(list);
+      });
+
+      const total = passCount + failCount;
+      summaryEl.className = failCount ? 'fail' : 'pass';
+      summaryEl.textContent = `${passCount}/${total} passed`;
+
+      // Machine-parseable line for headless runs (grep stderr for this).
+      console.log('MOXVALE_TESTS_DONE ' + JSON.stringify({ passed: passCount, failed: failCount, total, failures: failNames }));
+    }
+
+    async function main() {
+      const [cs, popup] = await Promise.all([loadIframe('csFrame'), loadIframe('popupFrame')]);
+
+      // ---- content_script.js: deck bulk-edit line parsing ----
+      group('parseDeckLine / appendTagToLine / removeTagFromLine');
+
+      test('parses a plain untagged line', () => {
+        assertEqual(cs.parseDeckLine('1 Sol Ring (C21) 263'), {
+          quantity: '1', name: 'Sol Ring', setCode: 'C21', collectorNumber: '263', tags: []
+        });
+      });
+
+      test('parses tags, stripping the #!/# account-global prefix', () => {
+        assertEqual(cs.parseDeckLine('2 Lightning Bolt (2X2) 117 #removal #!favorites'), {
+          quantity: '2', name: 'Lightning Bolt', setCode: '2X2', collectorNumber: '117', tags: ['removal', 'favorites']
+        });
+      });
+
+      test('handles a comma in the card name', () => {
+        assertEqual(cs.parseDeckLine('1 Krenko, Mob Boss (C14) 25'), {
+          quantity: '1', name: 'Krenko, Mob Boss', setCode: 'C14', collectorNumber: '25', tags: []
+        });
+      });
+
+      test('returns null for a non-decklist line (section header, blank, etc.)', () => {
+        assertEqual(cs.parseDeckLine('Mainboard'), null);
+        assertEqual(cs.parseDeckLine(''), null);
+      });
+
+      test('appendTagToLine adds a missing tag', () => {
+        assertEqual(cs.appendTagToLine('1 Sol Ring (C21) 263', 'ramp'), '1 Sol Ring (C21) 263 #ramp');
+      });
+
+      test('appendTagToLine is a no-op if the tag already exists (case-insensitive)', () => {
+        assertEqual(cs.appendTagToLine('1 Sol Ring (C21) 263 #Ramp', 'ramp'), '1 Sol Ring (C21) 263 #Ramp');
+      });
+
+      test('appendTagToLine leaves an unparseable line untouched', () => {
+        assertEqual(cs.appendTagToLine('garbage line', 'ramp'), 'garbage line');
+      });
+
+      test('removeTagFromLine removes a tag from the middle', () => {
+        assertEqual(cs.removeTagFromLine('1 Sol Ring (C21) 263 #ramp #fast', 'ramp'), '1 Sol Ring (C21) 263 #fast');
+      });
+
+      test('removeTagFromLine removes a tag at the end (case-insensitive)', () => {
+        assertEqual(cs.removeTagFromLine('1 Sol Ring (C21) 263 #Ramp', 'ramp'), '1 Sol Ring (C21) 263');
+      });
+
+      test('removeTagFromLine does not partial-match a longer tag', () => {
+        assertEqual(cs.removeTagFromLine('1 Sol Ring (C21) 263 #ramps', 'ramp'), '1 Sol Ring (C21) 263 #ramps');
+      });
+
+      test('removeTagFromLine is a no-op if the tag is absent', () => {
+        assertEqual(cs.removeTagFromLine('1 Sol Ring (C21) 263 #fast', 'ramp'), '1 Sol Ring (C21) 263 #fast');
+      });
+
+      // ---- content_script.js: oracle-tag <-> deck-tag matching ----
+      group('levenshteinDistance / nameSimilarity');
+
+      test('levenshteinDistance matches known edit distances', () => {
+        assertEqual(cs.levenshteinDistance('kitten', 'sitting'), 3);
+        assertEqual(cs.levenshteinDistance('', 'abc'), 3);
+        assertEqual(cs.levenshteinDistance('abc', 'abc'), 0);
+      });
+
+      test('nameSimilarity scores an exact (case/punctuation-insensitive) match as 1', () => {
+        assertEqual(cs.nameSimilarity('Removal', 'removal'), 1);
+        assertEqual(cs.nameSimilarity('spot-removal', 'spot removal'), 1);
+      });
+
+      test('nameSimilarity scores substring containment as 0.85', () => {
+        assertEqual(cs.nameSimilarity('spot-removal', 'Removal'), 0.85);
+        assertEqual(cs.nameSimilarity('Tutor', 'enchantment-tutor'), 0.85);
+      });
+
+      test('nameSimilarity scores unrelated words low', () => {
+        assertTrue(cs.nameSimilarity('Ramp', 'Counterspell') < 0.5, 'expected a low similarity score for unrelated words');
+      });
+
+      test('nameSimilarity returns 0 for an empty side', () => {
+        assertEqual(cs.nameSimilarity('', 'ramp'), 0);
+      });
+
+      group('pickRepresentativeOracleTag');
+
+      test('picks the oracle tag whose wording is closest to the deck tag name', () => {
+        assertEqual(cs.pickRepresentativeOracleTag('Ramp', [['ramp', 'fast-mana']]), 'ramp');
+      });
+
+      test('with multiple sample cards, picks the most-common shared oracle tag', () => {
+        assertEqual(
+          cs.pickRepresentativeOracleTag('Removal', [['removal', 'instant'], ['removal', 'sorcery']]),
+          'removal'
+        );
+      });
+
+      test('returns null with no sample cards', () => {
+        assertEqual(cs.pickRepresentativeOracleTag('X', []), null);
+      });
+
+      group('pickMatchingTags');
+
+      test('matches a card whose oracle tags include the signature tag', () => {
+        const signatures = new Map([['Ramp', 'ramp'], ['Removal', 'removal']]);
+        const matches = cs.pickMatchingTags(['ramp', 'artifact'], signatures);
+        assertEqual(matches, [{ moxfieldTag: 'Ramp', oracleTag: 'ramp', score: 1 }]);
+      });
+
+      test('falls back to name-similarity when the signature tag is too narrow', () => {
+        const signatures = new Map([['Tutor', 'land-tutor']]);
+        const matches = cs.pickMatchingTags(['enchantment-tutor'], signatures);
+        assertEqual(matches, [{ moxfieldTag: 'Tutor', oracleTag: 'enchantment-tutor', score: 0.85 }]);
+      });
+
+      test('produces no match when nothing clears the fallback threshold', () => {
+        const signatures = new Map([['Counterspell', 'counter-target-spell']]);
+        const matches = cs.pickMatchingTags(['ramp'], signatures);
+        assertEqual(matches, []);
+      });
+
+      // ---- content_script.js: custom format rule evaluation ----
+      group('buildFormatRuleIndex / getCardFormatStatus');
+
+      test('an explicitly banned card is banned regardless of case', () => {
+        const format = { id: 'test-banned', banned: ['Sol Ring'], restricted: [], points: [] };
+        assertEqual(cs.getCardFormatStatus(format, 'Sol Ring'), { banned: true, maxCopies: 0, points: 0 });
+        assertEqual(cs.getCardFormatStatus(format, 'SOL RING'), { banned: true, maxCopies: 0, points: 0 });
+      });
+
+      test('a restricted card carries its copy limit without being banned', () => {
+        const format = { id: 'test-restricted', banned: [], restricted: [{ name: 'Upheaval', maxCopies: 1 }], points: [] };
+        assertEqual(cs.getCardFormatStatus(format, 'Upheaval'), { banned: false, maxCopies: 1, points: 0 });
+      });
+
+      test('a card restricted to 0 copies counts as banned', () => {
+        const format = { id: 'test-restricted-zero', banned: [], restricted: [{ name: 'Falling Star', maxCopies: 0 }], points: [] };
+        assertEqual(cs.getCardFormatStatus(format, 'Falling Star'), { banned: true, maxCopies: 0, points: 0 });
+      });
+
+      test('a points-listed card carries its point value without being banned', () => {
+        const format = { id: 'test-points', banned: [], restricted: [], points: [{ name: 'Mana Crypt', points: 3 }] };
+        assertEqual(cs.getCardFormatStatus(format, 'Mana Crypt'), { banned: false, maxCopies: null, points: 3 });
+      });
+
+      test('an unlisted card is unrestricted', () => {
+        const format = { id: 'test-unlisted', banned: [], restricted: [], points: [] };
+        assertEqual(cs.getCardFormatStatus(format, 'Island'), { banned: false, maxCopies: null, points: 0 });
+      });
+
+      group('buildFormatQueryPrefix');
+
+      test('empty format produces an empty prefix', () => {
+        assertEqual(cs.buildFormatQueryPrefix(null), '');
+        assertEqual(cs.buildFormatQueryPrefix({ legalPoolQuery: null, banned: [] }), '');
+      });
+
+      test('merges the legal pool query with a -! exclusion per banned card', () => {
+        const format = { legalPoolQuery: '-is:reprint f:commander', banned: ['Sol Ring', 'Mana Drain'] };
+        assertEqual(cs.buildFormatQueryPrefix(format), '-is:reprint f:commander -!"Sol Ring" -!"Mana Drain"');
+      });
+
+      test('escapes double quotes in a banned card name', () => {
+        const name = 'Print "Weird"';
+        const expected = `-!"${name.replace(/"/g, '\\"')}"`;
+        assertEqual(cs.buildFormatQueryPrefix({ legalPoolQuery: null, banned: [name] }), expected);
+      });
+
+      group('isBasicLand / escapeRegExp');
+
+      test('recognizes basic and snow-basic land names case-insensitively', () => {
+        assertTrue(cs.isBasicLand('Plains'));
+        assertTrue(cs.isBasicLand('plains'));
+        assertTrue(cs.isBasicLand('Snow-Covered Island'));
+        assertTrue(!cs.isBasicLand('Sol Ring'));
+      });
+
+      test('escapeRegExp escapes regex metacharacters', () => {
+        assertEqual(cs.escapeRegExp('a.b*c'), 'a\\.b\\*c');
+      });
+
+      // ---- popup.js: format paste-in text parsing ----
+      group('parseFormatText');
+
+      test('parses a full format with every section', () => {
+        const raw = [
+          'Format: My Format',
+          'Deck Size: 100',
+          'Singleton: yes',
+          'Points Budget: 21',
+          'Legal Pool: -is:reprint f:commander -ci>3 -is:gc',
+          '',
+          'Banned:',
+          'Sol Ring',
+          'Mana Drain',
+          '',
+          'Points:',
+          'Mana Crypt: 3',
+          '',
+          'Restricted:',
+          'Upheaval: 1'
+        ].join('\n');
+
+        const { format, warnings } = popup.parseFormatText(raw);
+        assertEqual(warnings, []);
+        assertEqual(format.name, 'My Format');
+        assertEqual(format.deckSizeMin, 100);
+        assertEqual(format.deckSizeMax, 100);
+        assertEqual(format.singleton, true);
+        assertEqual(format.pointsBudget, 21);
+        assertEqual(format.legalPoolQuery, '-is:reprint f:commander -ci>3 -is:gc');
+        assertEqual(format.banned, ['Sol Ring', 'Mana Drain']);
+        assertEqual(format.points, [{ name: 'Mana Crypt', points: 3 }]);
+        assertEqual(format.restricted, [{ name: 'Upheaval', maxCopies: 1 }]);
+      });
+
+      test('parses a deck size range and an open-ended minimum', () => {
+        assertEqual(popup.parseFormatText('Format: A\nDeck Size: 60-100').format.deckSizeMin, 60);
+        assertEqual(popup.parseFormatText('Format: A\nDeck Size: 60-100').format.deckSizeMax, 100);
+        assertEqual(popup.parseFormatText('Format: A\nDeck Size: 40+').format.deckSizeMin, 40);
+        assertEqual(popup.parseFormatText('Format: A\nDeck Size: 40+').format.deckSizeMax, null);
+      });
+
+      test('the Banlist: alias behaves the same as Banned:', () => {
+        const { format } = popup.parseFormatText('Format: A\nBanlist:\nSol Ring');
+        assertEqual(format.banned, ['Sol Ring']);
+      });
+
+      test('warns on an unrecognized header key but keeps the rest', () => {
+        const { format, warnings } = popup.parseFormatText('Format: A\nFoo: bar\nBanned:\nSol Ring');
+        assertEqual(format.banned, ['Sol Ring']);
+        assertTrue(warnings.some(w => w.includes('Foo')), 'expected a warning mentioning the unrecognized key');
+      });
+
+      test('warns and falls back to "Untitled Format" with no Format: header', () => {
+        const { format, warnings } = popup.parseFormatText('Deck Size: 60');
+        assertEqual(format.name, 'Untitled Format');
+        assertTrue(warnings.length > 0, 'expected a warning about the missing header');
+      });
+
+      test('warns on an unparseable line inside a Points/Restricted section', () => {
+        const { warnings } = popup.parseFormatText('Format: A\nPoints:\nMana Crypt');
+        assertTrue(warnings.some(w => w.includes('Mana Crypt')), 'expected a warning naming the bad line');
+      });
+
+      // ---- popup.js: settings merge / display formatting ----
+      group('mergeSettings / summarizeFormat / formatCheckDeckResult');
+
+      test('mergeSettings fills in defaults for missing/undefined input', () => {
+        const merged = popup.mergeSettings(undefined);
+        assertEqual(merged.searchTagger, { openInNewTab: false });
+        assertEqual(merged.playtest, { handScale: 100, battlefieldScale: 100 });
+        assertEqual(merged.customFormats, { formats: [], activeFormatId: null });
+      });
+
+      test('mergeSettings preserves provided custom formats', () => {
+        const merged = popup.mergeSettings({ customFormats: { formats: [{ id: 'x' }], activeFormatId: 'x' } });
+        assertEqual(merged.customFormats, { formats: [{ id: 'x' }], activeFormatId: 'x' });
+      });
+
+      test('summarizeFormat lists the active rules', () => {
+        const format = {
+          deckSizeMin: 100, deckSizeMax: 100, singleton: true, pointsBudget: 21,
+          banned: ['a', 'b'], restricted: [{ name: 'x', maxCopies: 1 }], legalPoolQuery: 'q'
+        };
+        assertEqual(popup.summarizeFormat(format), '100 cards · singleton · 21 pts · 2 banned · 1 restricted · legal-pool query set');
+      });
+
+      test('summarizeFormat reports no rules set for an empty format', () => {
+        assertEqual(popup.summarizeFormat({ banned: [], restricted: [] }), 'No rules set');
+      });
+
+      test('formatCheckDeckResult surfaces the error on a failed check', () => {
+        assertEqual(popup.formatCheckDeckResult({ ok: false, error: 'No active custom format selected in the extension popup.' }),
+          'No active custom format selected in the extension popup.');
+      });
+
+      test('formatCheckDeckResult reports violations by name', () => {
+        const text = popup.formatCheckDeckResult({
+          ok: true, formatName: 'Canlander', totalCards: 101, deckSizeMin: 100, deckSizeMax: 100, deckSizeOk: false,
+          pointsBudget: null, bannedFound: [{ name: 'Sol Ring', quantity: 1 }], overCopyLimit: []
+        });
+        assertTrue(text.includes('Sol Ring'), 'expected the banned card name in the report');
+        assertTrue(text.includes('✗'), 'expected a failing deck-size mark since totalCards (101) != deckSizeMax (100)');
+      });
+
+      render();
+    }
+
+    main().catch(error => {
+      document.getElementById('summary').textContent = `Test harness crashed: ${error.message}`;
+      document.getElementById('summary').className = 'fail';
+      console.log('MOXVALE_TESTS_DONE ' + JSON.stringify({ crashed: true, error: error.message }));
+    });
+  </script>
+</body>
+</html>

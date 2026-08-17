@@ -193,3 +193,115 @@ button:disabled {
   font-size: 0.85rem;
   color: #555;
 }
+
+.debug-section {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px dashed #ccc;
+}
+
+.debug-label {
+  display: block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #999;
+  margin-bottom: 8px;
+}
+
+.debug-row {
+  display: flex;
+  gap: 8px;
+}
+
+.debug-row button {
+  font-size: 0.8rem;
+  padding: 6px 8px;
+  background: #555;
+}
+
+.debug-row button:hover {
+  background: #444;
+}
+
+select {
+  width: auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  background: #fff;
+  color: #141414;
+  font-size: 0.85rem;
+}
+
+.format-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.format-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f2f2f2;
+}
+
+.format-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.format-item-name {
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.format-item-summary {
+  font-size: 0.75rem;
+  color: #666;
+}
+
+.format-item-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.format-item-actions button {
+  width: auto;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  background: #555;
+}
+
+.format-item-actions button:hover {
+  background: #444;
+}
+
+.format-editor {
+  margin: 12px 0;
+}
+
+.format-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #ccc;
+  resize: vertical;
+  margin-bottom: 8px;
+}
+
+#checkDeckMessage {
+  white-space: pre-line;
+}
